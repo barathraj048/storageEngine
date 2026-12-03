@@ -2,9 +2,14 @@
 package segment
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/barathraj048/kvgo/internal/record"
 )
 
 // HeaderSize is magic(4) + version(1) + kind(1) + reserved(2).
@@ -80,4 +85,78 @@ func (w *Writer) Sync() error {
 		return w.err
 	}
 	return nil
+}
+
+// Size is the number of bytes written so far, header included.
+func (w *Writer) Size() int64 { return w.size }
+
+// Close syncs the segment and closes the file. The file is closed even if
+// the sync fails, and the sync error is the one reported.
+func (w *Writer) Close() error {
+	syncErr := w.Sync()
+	closeErr := w.f.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+// ErrTorn means a segment stops partway through a record (or its header):
+// the tail of the file was being written when the process stopped.
+var ErrTorn = errors.New("segment: torn record")
+
+// Scan reads the segment at path from the start and calls fn for each
+// record, with the offset the record starts at. It stops at the first record
+// that is incomplete or fails its checksum and returns that record's offset
+// with ErrTorn; everything before goodEnd is intact. A clean file returns
+// (end of file, nil). An error from fn stops the scan and is returned as is.
+//
+// Scan cannot tell a torn tail from damage in the middle of the file: the
+// caller decides what a stop means from which segment it was scanning.
+func Scan(path string, fn func(off int64, r record.Record) error) (goodEnd int64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 1<<20)
+
+	var hdr [HeaderSize]byte
+	if _, err := io.ReadFull(br, hdr[:]); err != nil {
+		return 0, ErrTorn // crashed while the segment was being created
+	}
+	if [4]byte(hdr[:4]) != magic || hdr[4] != version {
+		return 0, fmt.Errorf("segment %s: not a kvgo segment (bad magic or version)", path)
+	}
+
+	off := int64(HeaderSize)
+	var buf []byte
+	for {
+		peek, err := br.Peek(record.HeaderSize)
+		if len(peek) == 0 && err == io.EOF {
+			return off, nil // ended exactly on a record boundary
+		}
+		if err != nil {
+			return off, ErrTorn // part of a record header
+		}
+		n, err := record.PeekLen(peek)
+		if err != nil {
+			return off, ErrTorn // impossible lengths or kind
+		}
+		if cap(buf) < n {
+			buf = make([]byte, n)
+		}
+		buf = buf[:n]
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return off, ErrTorn // body cut short
+		}
+		r, _, err := record.Decode(buf)
+		if err != nil {
+			return off, ErrTorn // checksum mismatch
+		}
+		if err := fn(off, r); err != nil {
+			return off, err
+		}
+		off += int64(n)
+	}
 }
