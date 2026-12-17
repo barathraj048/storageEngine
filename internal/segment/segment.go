@@ -87,6 +87,11 @@ func (w *Writer) Sync() error {
 	return nil
 }
 
+// Id is segment-id, number in the file name.
+func (w *Writer) ID() uint32 {
+	return w.id
+}
+
 // Size is the number of bytes written so far, header included.
 func (w *Writer) Size() int64 { return w.size }
 
