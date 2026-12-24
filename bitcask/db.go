@@ -12,18 +12,18 @@ import (
 )
 
 type Pos struct {
-	off int64  //offset of the record
-	seq uint64 //sequence is a number the increment in every operation
-	seg uint32 //segement denotes the id in file
-	len uint32 //lenght reprsent header + key + val
+	Off int64  // offset of the record header
+	Seq uint64 // sequence number of the record
+	Seg uint32 // segment id, from the file name
+	Len uint32 // header + key + value
 }
 
-type Db struct {
+type DB struct {
 	dir  string
 	opts kv.Options
 	lock *os.File
 
-	//Db read
+	//DB read
 	writeMu sync.Mutex
 	active  *segment.Writer
 	seq     uint64
@@ -32,23 +32,27 @@ type Db struct {
 	err     error
 	loop    *segment.Loop
 
-	//Db write
+	//DB write
 	mu        sync.RWMutex
 	keydir    map[string]Pos
-	readers   map[uint32]*SegReader
+	readers   map[uint32]*segReader
 	liveBytes int64 //total byte sys with kkey + val
-	discBytes int64 //sum of all segment (include garbage)
+	diskBytes int64 //sum of all segment (include garbage)
 }
 
-func (db *Db) Put(key, val []byte) error {
+// The compiler checks that *DB has every method of kv.DB.
+var _ kv.DB = (*DB)(nil)
+
+func (db *DB) Put(key, val []byte) error {
 	return db.write(record.KindPut, key, val)
 }
 
-func (db *Db) delete(key, val []byte) error {
-	return db.write(record.KindDelete, key, val)
+// Delete removes key by writing a tombstone, even if the key does not exist.
+func (db *DB) Delete(key []byte) error {
+	return db.write(record.KindDelete, key, nil)
 }
 
-func (db *Db) write(kind record.Kind, key, val []byte) error {
+func (db *DB) write(kind record.Kind, key, val []byte) error {
 	if len(key) > kv.MaxKeySize || len(val) > kv.MaxValueSize {
 		return kv.ErrTooLarge
 	}
@@ -75,15 +79,20 @@ func (db *Db) write(kind record.Kind, key, val []byte) error {
 	if err != nil {
 		return db.fail(err)
 	}
+	if db.opts.SyncMode == kv.SyncAlways {
+		if err := db.active.Sync(); err != nil {
+			return db.fail(err)
+		}
+	}
 
 	//saved then Log
 	db.mu.Lock()
-	db.discBytes += int64(len(db.buf))
+	db.diskBytes += int64(len(db.buf))
 	if old, ok := db.keydir[string(key)]; ok {
-		db.liveBytes += -int64(old.len) + record.HeaderSize
+		db.liveBytes += -int64(old.Len) + record.HeaderSize
 	}
 	if kind == record.KindPut {
-		db.keydir[string(key)] = Pos{off: off, seq: db.seq, seg: db.active.ID(), len: uint32(len(db.buf))}
+		db.keydir[string(key)] = Pos{Off: off, Seq: db.seq, Seg: db.active.ID(), Len: uint32(len(db.buf))}
 		db.liveBytes += int64(len(key) + len(val))
 	} else {
 		delete(db.keydir, string(key))
@@ -92,14 +101,14 @@ func (db *Db) write(kind record.Kind, key, val []byte) error {
 	return nil
 }
 
-func (db *Db) fail(err error) error {
+func (db *DB) fail(err error) error {
 	if db.err == nil {
 		db.err = fmt.Errorf("kv : writes disabled after an error ,reopen and recovery: %w", err)
 	}
 	return db.err
 }
 
-func (db *Db) rotate() error {
+func (db *DB) rotate() error {
 	next := db.active.ID() + 1
 	if err := db.active.Close(); err != nil {
 		return err
@@ -116,19 +125,20 @@ func (db *Db) rotate() error {
 
 	r, err := openReader(segment.Name(db.dir, next))
 	if err != nil {
+		w.Close()
 		return err
 	}
 
 	db.active = w
 	db.mu.Lock()
 	db.readers[next] = r
-	db.discBytes += segment.HeaderSize
+	db.diskBytes += segment.HeaderSize
 	db.mu.Unlock()
 	return nil
 }
 
 type syncActive struct {
-	db *Db
+	db *DB
 }
 
 func (s *syncActive) Sync() error {
@@ -138,7 +148,7 @@ func (s *syncActive) Sync() error {
 	return nil
 }
 
-func (db *Db) Get(key []byte) ([]byte, error) {
+func (db *DB) Get(key []byte) ([]byte, error) {
 	db.mu.RLock()
 	if db.readers == nil {
 		db.mu.RUnlock()
@@ -146,9 +156,9 @@ func (db *Db) Get(key []byte) ([]byte, error) {
 	}
 
 	pos, ok := db.keydir[string(key)]
-	var r *SegReader
+	var r *segReader
 	if ok {
-		r = db.readers[uint32(pos.seq)]
+		r = db.readers[pos.Seg]
 		r.acquire()
 	}
 
@@ -157,17 +167,17 @@ func (db *Db) Get(key []byte) ([]byte, error) {
 		return nil, kv.ErrNotFound
 	}
 	defer r.release()
-	buf := make([]byte, pos.len)
-	if _, err := r.F.ReadAt(buf, pos.off); err != nil {
-		return nil, fmt.Errorf("segment %d offset %d: error %w", pos.seg, pos.off, err)
+	buf := make([]byte, pos.Len)
+	if _, err := r.f.ReadAt(buf, pos.Off); err != nil {
+		return nil, fmt.Errorf("segment %d offset %d: error %w", pos.Seg, pos.Off, err)
 	}
 
 	rec, _, err := record.Decode(buf)
 	if err != nil {
-		return nil, fmt.Errorf("%w: segment %d offset %d: %w", kv.ErrCorrupt, pos.seg, pos.off, err)
+		return nil, fmt.Errorf("%w: segment %d offset %d: %w", kv.ErrCorrupt, pos.Seg, pos.Off, err)
 	}
 	if string(rec.Key) != string(key) {
-		return nil, fmt.Errorf("%w:Segment %d offset %d the wroung key ", kv.ErrCorrupt, pos.seg, pos.off)
+		return nil, fmt.Errorf("%w: segment %d offset %d holds the wrong key", kv.ErrCorrupt, pos.Seg, pos.Off)
 	}
 	if rec.Value == nil {
 		rec.Value = []byte{}
@@ -176,13 +186,51 @@ func (db *Db) Get(key []byte) ([]byte, error) {
 	return rec.Value, nil
 }
 
-func (db *Db) Stats() kv.Stats {
-	db.mu.RLock()
-	defer db.mu.Unlock()
-	return kv.Stats{LiveBytes: db.liveBytes, DiskBytes: db.discBytes, Files: len(db.readers)}
+// Scan is not supported: the keydir is a hash map, so keys have no order.
+func (db *DB) Scan(start, end []byte) (kv.Iterator, error) {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if db.closed {
+		return nil, kv.ErrClosed
+	}
+	return nil, kv.ErrUnsupported
 }
 
-func (db *Db) Close() error {
+// Compact is not built yet: Step 6 adds it. Until then it reports
+// ErrUnsupported rather than pretending to reclaim space.
+func (db *DB) Compact() error {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if db.closed {
+		return kv.ErrClosed
+	}
+	return kv.ErrUnsupported
+}
+
+// Sync fsyncs the active segment, whatever the SyncMode. Sealed segments
+// were fsynced when they were sealed.
+func (db *DB) Sync() error {
+	db.writeMu.Lock()
+	defer db.writeMu.Unlock()
+	if db.closed {
+		return kv.ErrClosed
+	}
+	if db.err != nil {
+		return db.err
+	}
+	if err := db.active.Sync(); err != nil {
+		return db.fail(err)
+	}
+	return nil
+}
+
+func (db *DB) Stats() kv.Stats {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return kv.Stats{LiveBytes: db.liveBytes, DiskBytes: db.diskBytes, Files: len(db.readers)}
+}
+
+func (db *DB) Close() error {
 	db.writeMu.Lock()
 	if db.closed {
 		db.writeMu.Unlock()
@@ -197,7 +245,7 @@ func (db *Db) Close() error {
 	}
 
 	db.writeMu.Lock()
-	if err := db.active.Close(); err != nil {
+	if err := db.active.Close(); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	if db.err != nil {

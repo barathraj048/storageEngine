@@ -2,7 +2,7 @@ package demo
 
 import "errors"
 
-var TooLargeError = errors.New("data too large")
+var ErrTooLarge = errors.New("data too large")
 
 const (
 	MaxKeySize   = 32 << 10 //32 KB
@@ -11,7 +11,7 @@ const (
 
 func ValidateKeySize(key, val []byte) error {
 	if len(key) > MaxKeySize || len(val) > MaxValueSize {
-		return TooLargeError
+		return ErrTooLarge
 	}
 	return nil
 }

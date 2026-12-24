@@ -5,31 +5,31 @@ import (
 	"sync/atomic"
 )
 
-type SegReader struct {
-	Path string
-	F    *os.File
-	ref  atomic.Int32
+type segReader struct {
+	path string
+	f    *os.File
+	refs atomic.Int32
 }
 
-func openReader(path string) (*SegReader, error) {
+func openReader(path string) (*segReader, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	t := &SegReader{
-		Path: path,
-		F:    f,
+	t := &segReader{
+		path: path,
+		f:    f,
 	}
-	t.ref.Store(1)
+	t.refs.Store(1)
 	return t, nil
 }
 
-func (s *SegReader) acquire() {
-	s.ref.Add(1)
+func (s *segReader) acquire() {
+	s.refs.Add(1)
 }
 
-func (s *SegReader) release() {
-	if s.ref.Add(-1) == 0 {
-		s.F.Close()
+func (s *segReader) release() {
+	if s.refs.Add(-1) == 0 {
+		s.f.Close()
 	}
 }

@@ -17,8 +17,8 @@ func TestBatch(t *testing.T) {
 		wanted error
 	}{
 		{"ValidKeyValue", []byte("key"), []byte("value"), nil},
-		{"TooLargeKey", make([]byte, MaxKeySize+1), []byte("value"), TooLargeError},
-		{"TooLargeValue", []byte("key"), make([]byte, MaxValueSize+1), TooLargeError},
+		{"TooLargeKey", make([]byte, MaxKeySize+1), []byte("value"), ErrTooLarge},
+		{"TooLargeValue", []byte("key"), make([]byte, MaxValueSize+1), ErrTooLarge},
 	}
 
 	for _, tc := range task {
