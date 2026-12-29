@@ -27,6 +27,7 @@ type DB struct {
 	writeMu sync.Mutex
 	active  *segment.Writer
 	seq     uint64
+	nextId  uint32
 	buf     []byte
 	closed  bool
 	err     error
@@ -38,6 +39,12 @@ type DB struct {
 	readers   map[uint32]*segReader
 	liveBytes int64 //total byte sys with kkey + val
 	diskBytes int64 //sum of all segment (include garbage)
+
+	compactMu sync.Mutex
+	compactCh chan struct{}
+	done      chan struct{}
+	wg        sync.WaitGroup
+	hinted    int
 }
 
 // The compiler checks that *DB has every method of kv.DB.
@@ -68,11 +75,12 @@ func (db *DB) write(kind record.Kind, key, val []byte) error {
 
 	db.seq++
 	db.buf = record.Encode(db.buf[:0], record.Record{Seq: db.seq, Kind: kind, Key: key, Value: val})
-
+	rotated := false
 	if int64(len(db.buf))+db.active.Size() > db.opts.SegmentSize {
 		if err := db.rotate(); err != nil {
 			return db.fail(err)
 		}
+		rotated = true
 	}
 
 	off, err := db.active.Append(db.buf)
@@ -84,18 +92,25 @@ func (db *DB) write(kind record.Kind, key, val []byte) error {
 			return db.fail(err)
 		}
 	}
-
+	n := int64(len(db.buf))
 	//saved then Log
 	db.mu.Lock()
-	db.diskBytes += int64(len(db.buf))
+	curr := db.readers[db.active.ID()]
+	curr.size += n
+	db.diskBytes += n
 	if old, ok := db.keydir[string(key)]; ok {
 		db.liveBytes += -int64(old.Len) + record.HeaderSize
+		db.readers[old.Seg].live -= int64(old.Len)
 	}
 	if kind == record.KindPut {
-		db.keydir[string(key)] = Pos{Off: off, Seq: db.seq, Seg: db.active.ID(), Len: uint32(len(db.buf))}
+		db.keydir[string(key)] = Pos{Off: off, Seq: db.seq, Seg: db.active.ID(), Len: uint32(n)}
 		db.liveBytes += int64(len(key) + len(val))
+		curr.live += n
 	} else {
 		delete(db.keydir, string(key))
+	}
+	if rotated && db.needsCompaction() {
+		db.nudge()
 	}
 	db.mu.Unlock()
 	return nil
@@ -109,7 +124,7 @@ func (db *DB) fail(err error) error {
 }
 
 func (db *DB) rotate() error {
-	next := db.active.ID() + 1
+	next := db.nextId
 	if err := db.active.Close(); err != nil {
 		return err
 	}
@@ -128,9 +143,10 @@ func (db *DB) rotate() error {
 		w.Close()
 		return err
 	}
-
+	db.nextId++
 	db.active = w
 	db.mu.Lock()
+	r.size = segment.HeaderSize
 	db.readers[next] = r
 	db.diskBytes += segment.HeaderSize
 	db.mu.Unlock()
@@ -239,10 +255,15 @@ func (db *DB) Close() error {
 	db.closed = true
 	db.writeMu.Unlock()
 
+	close(db.done)
+	db.wg.Wait()
+
 	var firstErr error
 	if db.loop != nil {
 		firstErr = db.loop.Stop()
 	}
+	db.compactMu.Lock()
+	db.compactMu.Unlock()
 
 	db.writeMu.Lock()
 	if err := db.active.Close(); err != nil && firstErr == nil {

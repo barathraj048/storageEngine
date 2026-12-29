@@ -9,6 +9,9 @@ type segReader struct {
 	path string
 	f    *os.File
 	refs atomic.Int32
+
+	size int64
+	live int64
 }
 
 func openReader(path string) (*segReader, error) {

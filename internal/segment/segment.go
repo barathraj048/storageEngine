@@ -30,6 +30,10 @@ func Name(dir string, id uint32) string {
 	return filepath.Join(dir, fmt.Sprintf("%08d.seg", id))
 }
 
+func TempName(dir string, id uint32) string {
+	return Name(dir, id) + ".tmp"
+}
+
 // Writer appends to one segment. It is not safe for concurrent use.
 type Writer struct {
 	f    *os.File
@@ -40,8 +44,8 @@ type Writer struct {
 
 // Create makes a new segment file and writes its header. It fails if the
 // file already exists. The caller must fsync the directory afterwards.
-func Create(dir string, id uint32, kind byte) (*Writer, error) {
-	f, err := os.OpenFile(Name(dir, id), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o644)
+func create(path string, id uint32, kind byte) (*Writer, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +57,14 @@ func Create(dir string, id uint32, kind byte) (*Writer, error) {
 	}
 
 	return &Writer{f: f, id: id, size: HeaderSize}, nil
+}
+
+func Create(dir string, id uint32, kind byte) (*Writer, error) {
+	return create(Name(dir, id), id, kind)
+}
+
+func CreateTemp(dir string, id uint32, kind byte) (*Writer, error) {
+	return create(TempName(dir, id), id, kind)
 }
 
 // Append writes buf in one call and returns the offset it starts at.

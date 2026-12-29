@@ -198,3 +198,33 @@ func TestScanStopsOnCallbackError(t *testing.T) {
 		t.Fatalf("got calls %d, end %d, err %v; want 2, %d, stop", calls, end, err, ends[0])
 	}
 }
+
+func TestCreateTemp(t *testing.T) {
+	dir := t.TempDir()
+	w, err := CreateTemp(dir, 7, KindCompacted)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := w.Append(record.Encode(nil, record.Record{Seq: 1, Key: []byte("k"), Value: []byte("v")})); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(Name(dir, 7)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CreateTemp made the final name: stat err = %v", err)
+	}
+	if err = os.Rename(TempName(dir, 7), Name(dir, 7)); err != nil {
+		t.Fatal(err)
+	}
+	seqs, _, err := scanAll(Name(dir, 7))
+	if err != nil || len(seqs) != 1 {
+		t.Fatalf("renamed segment: %d records, %v; want 1, nil", len(seqs), err)
+	}
+	hdr, _ := os.ReadFile(Name(dir, 7))
+	if hdr[5] != KindCompacted {
+		t.Fatalf("kind byte = %d; want KindCompacted", hdr[5])
+	}
+}
