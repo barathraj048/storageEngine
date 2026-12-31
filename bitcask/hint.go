@@ -64,7 +64,7 @@ func readHint(path string) ([]hintEntry, error) {
 			pos: Pos{
 				Seq: binary.LittleEndian.Uint64(body[1:9]),
 				Off: int64(binary.LittleEndian.Uint64(body[9:17])),
-				Len: binary.LittleEndian.Uint32(data[17:21]),
+				Len: binary.LittleEndian.Uint32(body[17:21]),
 			},
 		}
 		keyLen := binary.LittleEndian.Uint32(body[21:25])
