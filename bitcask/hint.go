@@ -29,10 +29,10 @@ type hintEntry struct {
 
 func appendHint(dst []byte, kind record.Kind, key []byte, pos Pos) []byte {
 	dst = append(dst, byte(kind))
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(pos.Seg))
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(pos.Off))
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(pos.Len))
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(len(key)))
+	dst = binary.LittleEndian.AppendUint64(dst, pos.Seq)
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(pos.Off))
+	dst = binary.LittleEndian.AppendUint32(dst, pos.Len)
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(len(key)))
 	return append(dst, key...)
 }
 
@@ -41,7 +41,7 @@ func writeHint(path string, entries []byte) error {
 	return fsutil.WriteFileAtomic(path, buf)
 }
 
-func readHintpath(path string) ([]hintEntry, error) {
+func readHint(path string) ([]hintEntry, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -55,7 +55,7 @@ func readHintpath(path string) ([]hintEntry, error) {
 		return nil, fmt.Errorf("%w: %s :checksum missmatch", errBadHint, path)
 	}
 	var entries []hintEntry
-	if len(body) > 0 {
+	for len(body) > 0 {
 		if len(body) < hintEntirySize {
 			return nil, fmt.Errorf("%w :%s: entry cut short", errBadHint, path)
 		}

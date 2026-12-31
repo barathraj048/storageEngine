@@ -109,7 +109,7 @@ func (db *DB) write(kind record.Kind, key, val []byte) error {
 	} else {
 		delete(db.keydir, string(key))
 	}
-	if rotated && db.needsCompaction() {
+	if rotated && db.needCompaction() {
 		db.nudge()
 	}
 	db.mu.Unlock()
@@ -214,14 +214,14 @@ func (db *DB) Scan(start, end []byte) (kv.Iterator, error) {
 
 // Compact is not built yet: Step 6 adds it. Until then it reports
 // ErrUnsupported rather than pretending to reclaim space.
-func (db *DB) Compact() error {
-	db.writeMu.Lock()
-	defer db.writeMu.Unlock()
-	if db.closed {
-		return kv.ErrClosed
-	}
-	return kv.ErrUnsupported
-}
+// func (db *DB) Compact() error {
+// 	db.writeMu.Lock()
+// 	defer db.writeMu.Unlock()
+// 	if db.closed {
+// 		return kv.ErrClosed
+// 	}
+// 	return kv.ErrUnsupported
+// }
 
 // Sync fsyncs the active segment, whatever the SyncMode. Sealed segments
 // were fsynced when they were sealed.
